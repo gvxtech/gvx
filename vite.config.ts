@@ -21,10 +21,17 @@ function injectProductionCsp(html: string): string {
   if (/http-equiv=["']Content-Security-Policy["']/i.test(html)) {
     return html;
   }
-  return html.replace(
-    /<meta\s+name="referrer"[^>]*>/i,
-    (match) => `${match}\n    <meta http-equiv="Content-Security-Policy" content="${PRODUCTION_CSP}" />`
-  );
+
+  const cspTag = `<meta http-equiv="Content-Security-Policy" content="${PRODUCTION_CSP}" />`;
+
+  if (/<\/head>/i.test(html)) {
+    return html.replace(
+      /<\/head>/i,
+      `    ${cspTag}\n  </head>`
+    );
+  }
+
+  return html;
 }
 
 function gvxStaticRoutesPlugin(): Plugin {
