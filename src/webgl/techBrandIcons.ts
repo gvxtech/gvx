@@ -1511,34 +1511,64 @@ export const TECH_ATLAS_GRID = {
   count: TECH_BRANDS.length,
 };
 
-export function createTechIconAtlasTexture(maxAnisotropy = 4): THREE.CanvasTexture {
+export function createTechIconAtlasTexture(
+  maxAnisotropy = 4
+): THREE.CanvasTexture {
+  const isMobile =
+    typeof window !== 'undefined' &&
+    window.matchMedia('(max-width: 767px)').matches;
+
+  // Mobile: 1024 × 1024
+  // Desktop/tablet: 2048 × 2048
+  const cellSize = isMobile ? 128 : CELL_SIZE;
+  const scale = cellSize / CELL_SIZE;
+  const atlasSize = ATLAS_COLS * cellSize;
+
   const canvas = document.createElement('canvas');
-  canvas.width = ATLAS_SIZE;
-  canvas.height = ATLAS_SIZE;
-  const ctx = canvas.getContext('2d');
+  canvas.width = atlasSize;
+  canvas.height = atlasSize;
+
+  const ctx = canvas.getContext('2d', {
+    alpha: true,
+  });
 
   if (ctx) {
-    ctx.clearRect(0, 0, ATLAS_SIZE, ATLAS_SIZE);
+    ctx.clearRect(0, 0, atlasSize, atlasSize);
+
     for (let i = 0; i < TECH_BRANDS.length; i++) {
       const col = i % ATLAS_COLS;
       const row = Math.floor(i / ATLAS_COLS);
+
       ctx.save();
-      ctx.translate(col * CELL_SIZE, row * CELL_SIZE);
+
+      ctx.translate(col * cellSize, row * cellSize);
+      ctx.scale(scale, scale);
+
       ctx.beginPath();
       ctx.rect(0, 0, CELL_SIZE, CELL_SIZE);
       ctx.clip();
+
       TECH_BRANDS[i].draw(ctx);
+
       ctx.restore();
     }
   }
 
   const texture = new THREE.CanvasTexture(canvas);
+
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.flipY = false;
   texture.magFilter = THREE.LinearFilter;
-  texture.minFilter = THREE.LinearMipmapLinearFilter;
-  texture.anisotropy = Math.min(8, Math.max(1, maxAnisotropy));
-  texture.generateMipmaps = true;
+  texture.minFilter = isMobile
+    ? THREE.LinearFilter
+    : THREE.LinearMipmapLinearFilter;
+
+  texture.anisotropy = isMobile
+    ? 1
+    : Math.min(4, Math.max(1, maxAnisotropy));
+
+  texture.generateMipmaps = !isMobile;
   texture.needsUpdate = true;
+
   return texture;
 }
