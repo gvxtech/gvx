@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { afterDraw, detectSoftwareWebGL } from './glUtils';
 
 export type ThemeMode = 'light' | 'dark';
@@ -302,6 +301,11 @@ export function initOuterSpaceScene(
 ): OuterSpaceController {
   const isSoftwareGl = detectSoftwareWebGL();
   const prefersReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const viewportWidthAtStart = Math.max(window.innerWidth, container.clientWidth);
+  const isMobile = viewportWidthAtStart < 768;
+  const isTablet = viewportWidthAtStart >= 768 && viewportWidthAtStart < 1100;
+  const pixelRatioCap = isSoftwareGl ? 1 : isMobile ? 1 : isTablet ? 1.25 : 1.5;
+  const targetFrameMs = isMobile ? 1000 / 30 : isTablet ? 1000 / 40 : 1000 / 50;
 
   let targetThemeMix = initialTheme === 'dark' ? 1 : 0;
   let currentThemeMix = targetThemeMix;
@@ -327,7 +331,7 @@ export function initOuterSpaceScene(
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.08;
-  renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, pixelRatioCap));
   renderer.setSize(width, height);
   renderer.domElement.style.display = 'block';
   renderer.domElement.style.width = '100%';
@@ -336,11 +340,32 @@ export function initOuterSpaceScene(
 
   const maxAnisotropy = renderer.capabilities.getMaxAnisotropy();
 
-  // Studio environment reflections for metallic/orbital highlights
-  const pmremGenerator = new THREE.PMREMGenerator(renderer);
-  const envTex = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
+  // Small procedural equirectangular environment map avoids a costly synchronous
+  // PMREM/RoomEnvironment build during mobile startup.
+  const envW = 32;
+  const envH = 16;
+  const envData = new Uint8Array(envW * envH * 4);
+  for (let y = 0; y < envH; y++) {
+    const v = y / (envH - 1);
+    for (let x = 0; x < envW; x++) {
+      const u = x / (envW - 1);
+      const softbox = Math.exp(-Math.pow((v - 0.72) / 0.24, 2));
+      const blue = Math.exp(-Math.pow((u - 0.22) / 0.18, 2));
+      const violet = Math.exp(-Math.pow((u - 0.78) / 0.18, 2));
+      const index = (y * envW + x) * 4;
+      envData[index] = Math.min(255, 24 + softbox * 170 + violet * 55);
+      envData[index + 1] = Math.min(255, 32 + softbox * 180 + blue * 90);
+      envData[index + 2] = Math.min(255, 52 + softbox * 190 + blue * 150 + violet * 100);
+      envData[index + 3] = 255;
+    }
+  }
+  const envTex = new THREE.DataTexture(envData, envW, envH, THREE.RGBAFormat);
+  envTex.mapping = THREE.EquirectangularReflectionMapping;
+  envTex.colorSpace = THREE.SRGBColorSpace;
+  envTex.magFilter = THREE.LinearFilter;
+  envTex.minFilter = THREE.LinearFilter;
+  envTex.needsUpdate = true;
   scene.environment = envTex;
-  pmremGenerator.dispose();
 
   // 3-Point Solar Space Lighting Rig
   const hemiLight = new THREE.HemisphereLight(0xcbe2ff, 0x0b1021, 0.35);
@@ -355,7 +380,7 @@ export function initOuterSpaceScene(
   scene.add(cosmicRimLight);
 
   // 1. Multi-Depth Twinkling 3D Starfield (2,600 stars across foreground & galactic core)
-  const starCount = 2600;
+  const starCount = isMobile ? 900 : isTablet ? 1500 : 2600;
   const starGeo = new THREE.BufferGeometry();
   const starPos = new Float32Array(starCount * 3);
   const starSizes = new Float32Array(starCount);
@@ -626,7 +651,7 @@ export function initOuterSpaceScene(
   moonPivot.add(moonMesh);
 
   // 4. Instanced Asteroid Belt / Ice Shards drifting along orbital plane
-  const asteroidCount = 120;
+  const asteroidCount = isMobile ? 50 : isTablet ? 80 : 120;
   const asteroidGeo = new THREE.DodecahedronGeometry(0.08, 0);
   const asteroidMat = new THREE.MeshStandardMaterial({
     color: 0x94a3b8,
@@ -721,6 +746,19 @@ export function initOuterSpaceScene(
   let disposed = false;
   let frameId = 0;
   let timerId = 0;
+  let isTabHidden = document.hidden;
+  let isInViewport = true;
+  let lastFrameAt = 0;
+  const intersectionObserver = new IntersectionObserver((entries) => {
+    isInViewport = entries.some((entry) => entry.isIntersecting);
+    if (!isInViewport) {
+      cancelAnimationFrame(frameId);
+      clearTimeout(timerId);
+    } else if (!isTabHidden && !disposed) {
+      scheduleNextFrame();
+    }
+  }, { threshold: 0.01 });
+  intersectionObserver.observe(container);
   let hasPointer = false;
   let scrollProgress = 0;
   let smoothScroll = 0;
@@ -782,6 +820,7 @@ export function initOuterSpaceScene(
       const h = Math.max(entry.contentRect.height, 1);
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, pixelRatioCap));
       renderer.setSize(w, h);
       starMaterial.uniforms.uPixelRatio.value = renderer.getPixelRatio();
       updateResponsiveLayout(w, h);
@@ -904,8 +943,22 @@ export function initOuterSpaceScene(
     }
   }
 
-  function tick() {
-    if (disposed) return;
+  const scheduleNextFrame = () => {
+    if (disposed || isTabHidden || !isInViewport) return;
+    if (prefersReduced && Math.abs(currentThemeMix - targetThemeMix) < 0.005) return;
+    if (isSoftwareGl) {
+      afterDraw(renderer, tick, registerTimer);
+    } else {
+      const wait = Math.max(0, targetFrameMs - (performance.now() - lastFrameAt));
+      timerId = window.setTimeout(() => {
+        frameId = requestAnimationFrame((now) => tick(now));
+      }, wait);
+    }
+  };
+
+  function tick(now = performance.now()) {
+    if (disposed || isTabHidden || !isInViewport) return;
+    lastFrameAt = now;
     const delta = Math.min(clock.getDelta(), 0.05);
     const elapsed = clock.getElapsedTime();
 
@@ -916,12 +969,20 @@ export function initOuterSpaceScene(
       return;
     }
 
-    if (isSoftwareGl) {
-      afterDraw(renderer, tick, registerTimer);
-    } else {
-      frameId = requestAnimationFrame(tick);
-    }
+    scheduleNextFrame();
   }
+
+  const onVisibilityChange = () => {
+    isTabHidden = document.hidden;
+    if (isTabHidden) {
+      cancelAnimationFrame(frameId);
+      clearTimeout(timerId);
+    } else if (isInViewport && !disposed) {
+      clock.start();
+      scheduleNextFrame();
+    }
+  };
+  document.addEventListener('visibilitychange', onVisibilityChange);
 
   updateScene(0, 0.016);
   tick();
@@ -948,6 +1009,8 @@ export function initOuterSpaceScene(
       cancelAnimationFrame(frameId);
       clearTimeout(timerId);
       resizeObserver.disconnect();
+      intersectionObserver.disconnect();
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('scroll', onScroll);

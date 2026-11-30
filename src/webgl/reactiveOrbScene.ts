@@ -478,6 +478,11 @@ export function initReactiveOrbScene(
 ): ReactiveOrbController {
   const isSoftwareGl = detectSoftwareWebGL();
   const prefersReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const viewportWidthAtStart = Math.max(window.innerWidth, container.clientWidth);
+  const isMobile = viewportWidthAtStart < 768;
+  const isTablet = viewportWidthAtStart >= 768 && viewportWidthAtStart < 1100;
+  const pixelRatioCap = isSoftwareGl ? 1 : isMobile ? 1 : isTablet ? 1.25 : 1.5;
+  const targetFrameMs = isMobile ? 1000 / 30 : isTablet ? 1000 / 40 : 1000 / 50;
 
   let targetThemeMix = initialTheme === 'dark' ? 1 : 0;
   let currentThemeMix = targetThemeMix;
@@ -508,7 +513,7 @@ export function initReactiveOrbScene(
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.06;
-  renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 1.5));
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, pixelRatioCap));
   renderer.setSize(width, height);
   renderer.domElement.style.display = 'block';
   renderer.domElement.style.width = '100%';
@@ -543,7 +548,8 @@ export function initReactiveOrbScene(
   // 147 Bevelled Tech-Logo Plaques (3 complete sets of all 49 official brands: 98 core + 49 outer orbit)
   const brandCount = TECH_BRANDS.length;
   const coreBadgeCount = brandCount * 2;
-  const satelliteCount = brandCount;
+  // Keep every core technology brand on mobile; omit the extra satellite ring there.
+  const satelliteCount = isMobile ? 0 : brandCount;
   const totalBadges = coreBadgeCount + satelliteCount;
   const badges: TechBadgeInstance[] = [];
   const goldenAngle = Math.PI * (3 - Math.sqrt(5));
@@ -681,7 +687,7 @@ export function initReactiveOrbScene(
   orbGroup.add(badgeMesh);
 
   // Ambient orbiting crystalline dust particles (silver, GVX azure, and violet)
-  const particleCount = 155;
+  const particleCount = isMobile ? 78 : isTablet ? 115 : 155;
   const particlePositions = new Float32Array(particleCount * 3);
   const particleColors = new Float32Array(particleCount * 3);
   const pSilver = new THREE.Color('#E2E8F0');
@@ -727,7 +733,7 @@ export function initReactiveOrbScene(
   orbGroup.add(particlePoints);
 
   // Deep-field ambient crystalline dust layer across foreground & background depth planes
-  const deepDustCount = 96;
+  const deepDustCount = isMobile ? 42 : isTablet ? 68 : 96;
   const deepDustPos = new Float32Array(deepDustCount * 3);
   const deepDustCol = new Float32Array(deepDustCount * 3);
   for (let i = 0; i < deepDustCount; i++) {
@@ -915,6 +921,7 @@ export function initReactiveOrbScene(
       baseFov = w < 768 ? 46 : 40;
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, pixelRatioCap));
       renderer.setSize(w, h);
       updateScrollBounds();
       onScroll();
@@ -971,11 +978,15 @@ export function initReactiveOrbScene(
     typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function'
       ? window.requestIdleCallback.bind(window)
       : null;
-  if (reqIdle) {
-    usingIdleCallback = true;
-    deferredSetupId = reqIdle(runDeferredTextureUpgrade, { timeout: 220 });
-  } else if (typeof window !== 'undefined') {
-    deferredSetupId = window.setTimeout(runDeferredTextureUpgrade, 48);
+  // PMREM generation is intentionally skipped on mobile/software WebGL: the
+  // lightweight environment texture already provides the required reflections.
+  if (!isMobile && !isSoftwareGl) {
+    if (reqIdle) {
+      usingIdleCallback = true;
+      deferredSetupId = reqIdle(runDeferredTextureUpgrade, { timeout: 900 });
+    } else if (typeof window !== 'undefined') {
+      deferredSetupId = window.setTimeout(runDeferredTextureUpgrade, 250);
+    }
   }
 
   const registerTimer = (id: number) => {
@@ -1362,21 +1373,38 @@ export function initReactiveOrbScene(
   }
 
   let isTabHidden = typeof document !== 'undefined' ? document.hidden : false;
+  let isInViewport = true;
+  let lastFrameAt = 0;
+  const intersectionObserver = new IntersectionObserver((entries) => {
+    isInViewport = entries.some((entry) => entry.isIntersecting);
+    if (!isInViewport) {
+      cancelAnimationFrame(frameId);
+      clearTimeout(timerId);
+    } else if (!isTabHidden && !disposed) {
+      timer.reset();
+      scheduleNextFrame();
+    }
+  }, { threshold: 0.01 });
+  intersectionObserver.observe(container);
 
   const scheduleNextFrame = () => {
-    if (disposed || isTabHidden) return;
+    if (disposed || isTabHidden || !isInViewport) return;
     if (prefersReduced && Math.abs(currentThemeMix - targetThemeMix) < 0.005) {
       return;
     }
     if (isSoftwareGl) {
       afterDraw(renderer, tick, registerTimer);
     } else {
-      frameId = requestAnimationFrame(tick);
+      const wait = Math.max(0, targetFrameMs - (performance.now() - lastFrameAt));
+      timerId = window.setTimeout(() => {
+        frameId = requestAnimationFrame((now) => tick(now));
+      }, wait);
     }
   };
 
-  function tick() {
-    if (disposed || isTabHidden) return;
+  function tick(now = performance.now()) {
+    if (disposed || isTabHidden || !isInViewport) return;
+    lastFrameAt = now;
     timer.update();
     const rawDelta = Math.min(timer.getDelta(), 0.05);
     smoothDelta = THREE.MathUtils.lerp(smoothDelta, rawDelta, 0.25);
@@ -1393,7 +1421,7 @@ export function initReactiveOrbScene(
     if (isTabHidden) {
       cancelAnimationFrame(frameId);
       clearTimeout(timerId);
-    } else if (!disposed) {
+    } else if (!disposed && isInViewport) {
       timer.reset();
       scheduleNextFrame();
     }
@@ -1439,6 +1467,7 @@ export function initReactiveOrbScene(
         deferredSetupId = 0;
       }
       resizeObserver.disconnect();
+      intersectionObserver.disconnect();
       timer.dispose();
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('pointermove', onPointerMove);
